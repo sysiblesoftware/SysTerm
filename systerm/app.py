@@ -7,7 +7,7 @@ import os
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk, Gio  # noqa: E402
+from gi.repository import Gtk, Gdk, Gio, GLib  # noqa: E402
 
 from .config import Config, ensure_default_config
 from .window import SysTermWindow
@@ -22,9 +22,23 @@ _CSS = b"""
 """
 
 class SysTermApp(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id=APP_ID,
+    def __init__(self, app_id=None, icon_name=None):
+        # A caller may ask for a DIFFERENT identity than SysTerm's own. A
+        # Terminal=true .desktop launcher does not own the window it opens --
+        # the terminal does -- so "Install Sysible Software" showed SysTerm's
+        # icon in the dock and the app switcher, with no way for the desktop to
+        # tell the two apart. Given an id here, the window announces itself as
+        # that application instead, and a StartupWMClass in the launcher matches
+        # it. Ordinary terminal windows pass nothing and are unaffected.
+        #
+        # An invalid id would make GApplication abort at construction, and this
+        # is the system terminal: it must open even when it is handed nonsense.
+        # Checked, and fall back to our own rather than refuse to start.
+        if app_id and not Gio.Application.id_is_valid(app_id):
+            app_id = None
+        super().__init__(application_id=app_id or APP_ID,
                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self._icon_name = icon_name or APP_ID
         self.config = Config()
         # First-window command/cwd parsed from `-e` / `--working-directory`.
         self._initial_command = None
@@ -34,7 +48,7 @@ class SysTermApp(Gtk.Application):
         Gtk.Application.do_startup(self)
         ensure_default_config()
         self.config.load()
-        Gtk.Window.set_default_icon_name(APP_ID)   # themed icon for the window/dock
+        Gtk.Window.set_default_icon_name(self._icon_name)   # themed icon for the window/dock
         self._install_css()
 
     def do_activate(self):
@@ -108,11 +122,21 @@ def parse_terminal_args(argv):
         --command=CMD                     (single-token form)
         --                                everything after is the command
         --working-directory[=]DIR         open in DIR (also --workdir)
+        --app-id[=]ID                     announce the window as application ID
+        --icon[=]NAME                     use NAME as the themed window icon
 
-    Returns (clean_argv_for_gapp, command_tokens_or_None, cwd_or_None)."""
+    --app-id and --icon exist so a .desktop launcher can own the window it
+    opens. A Terminal=true launcher cannot: the terminal owns it, so every such
+    launcher shows SysTerm's icon and identity. Pass them BEFORE -e, since -e
+    takes everything after it as the command.
+
+    Returns (clean_argv_for_gapp, command_tokens_or_None, cwd_or_None,
+             app_id_or_None, icon_name_or_None)."""
     prog, rest = argv[:1], list(argv[1:])
     command = None
     cwd = None
+    app_id = None
+    icon = None
     passthrough = []
     i = 0
     while i < len(rest):
@@ -129,12 +153,26 @@ def parse_terminal_args(argv):
                 continue
         elif a.startswith("--working-directory=") or a.startswith("--workdir="):
             cwd = a.split("=", 1)[1]
+        elif a in ("--app-id", "--class"):
+            if i + 1 < len(rest):
+                app_id = rest[i + 1]
+                i += 2
+                continue
+        elif a.startswith("--app-id=") or a.startswith("--class="):
+            app_id = a.split("=", 1)[1]
+        elif a == "--icon":
+            if i + 1 < len(rest):
+                icon = rest[i + 1]
+                i += 2
+                continue
+        elif a.startswith("--icon="):
+            icon = a.split("=", 1)[1]
         else:
             passthrough.append(a)
         i += 1
     if command is not None and len(command) == 0:
         command = None   # a bare `-e` with no command → just open a shell
-    return prog + passthrough, command, cwd
+    return prog + passthrough, command, cwd, app_id, icon
 
 def _has_display(argv):
     """True if a usable display is reachable. Uses Gtk.init_check so a set-but-
@@ -157,11 +195,21 @@ def main(argv=None):
         from . import __version__
         sys.stdout.write("SysTerm %s\n" % __version__)
         return 0
-    clean_argv, command, cwd = parse_terminal_args(argv)
+    clean_argv, command, cwd, app_id, icon = parse_terminal_args(argv)
+    # WM_CLASS on X11 comes from the program name and the program class, and the
+    # xdg-shell app_id on Wayland comes from the program name -- not from
+    # GApplication's application_id. StartupWMClass in a .desktop matches those,
+    # so both have to be set, and set BEFORE any window is created.
+    if app_id:
+        try:
+            GLib.set_prgname(app_id)
+            Gdk.set_program_class(app_id)
+        except Exception:
+            pass   # a window that opens with the wrong icon beats no window
     if not _has_display(clean_argv):
         sys.stderr.write(_NO_DISPLAY)
         return 1
-    app = SysTermApp()
+    app = SysTermApp(app_id=app_id, icon_name=icon)
     app._initial_command = command
     app._initial_cwd = cwd
     return app.run(clean_argv)

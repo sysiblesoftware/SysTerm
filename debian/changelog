@@ -1,3 +1,24 @@
+systerm (0.3.1) unstable; urgency=medium
+
+  * --app-id / --class and --icon: let a .desktop launcher own the window
+    SysTerm opens for it. Reported on Sysible Workstation, where clicking
+    "Install Sysible Software" showed SysTerm's icon in the dock and the app
+    switcher rather than the installer's. Nothing was missing -- the icons ship
+    at every size and the cache is refreshed at build time -- a Terminal=true
+    launcher simply does not own its window, the terminal does.
+    The options set the program NAME and CLASS, which is what WM_CLASS on X11
+    and the xdg-shell app_id on Wayland are built from and what StartupWMClass
+    matches; GApplication's application_id alone drives neither, which is the
+    trap this would otherwise have fallen into. Pass them before -e, which
+    takes everything after it. A malformed id falls back to SysTerm's own
+    rather than letting GApplication abort: this is the system terminal and it
+    has to open regardless. Ordinary terminal windows pass nothing and are
+    untouched.
+  * __version__ was 0.2.43 while the package said 0.3.0, so `systerm --version`
+    reported a build that had not existed for some time. Both now say 0.3.1.
+
+ -- Sysible <maintainers@sysible.com>  Mon, 30 Nov 2026 17:57:31 +0000
+
 systerm (0.3.0) unstable; urgency=medium
 
   * Remove Sysible Atlas, the AI companion pane. The whole feature is gone: the
